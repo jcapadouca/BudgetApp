@@ -89,6 +89,8 @@ const TAB='Transactions';
 const SCOPE='https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.email';
 const CATS={Expense:['Groceries','Dining','Housing','Utilities','Transport','Health','Shopping','Entertainment','Other'],Income:['Salary','Other income']};
 
+const NAMES={'jcapadouca@gmail.com':'James','kcapadouca@gmail.com':'Kaela'};
+const nameOf=e=>NAMES[String(e).toLowerCase()]||String(e).split('@')[0];
 const $=id=>document.getElementById(id);
 const fmt=n=>new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD'}).format(n);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -145,7 +147,7 @@ async function load(){
 
 function start(){
   show(true);
-  $('who').textContent='Signed in as '+email;
+  $('who').textContent='Signed in as '+nameOf(email);
   $('dt').value=today();
   fillCats();
   load();
@@ -170,7 +172,7 @@ function render(){
     ?top.map(([c,v])=>`<div class="bar"><i style="width:${v/top[0][1]*100}%"></i><span>${esc(c)}</span><b>${fmt(v)}</b></div>`).join('')
     :'<p class="mu">No expenses logged this month. Add one above.</p>';
   $('list').innerHTML=rs.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(r=>
-    `<li data-n="${r.n}" tabindex="0" style="cursor:pointer"><div><b>${esc(r.cat)}</b><small>${esc(r.date)}, ${esc(String(r.by).split('@')[0])}${r.note?', '+esc(r.note):''}</small></div>`+
+    `<li data-n="${r.n}" tabindex="0" style="cursor:pointer"><div><b>${esc(r.cat)}</b><small>${esc(r.date)}, ${esc(nameOf(r.by))}${r.note?', '+esc(r.note):''}</small></div>`+
     `<span class="${r.type==='Income'?'in':'ex'}">${r.type==='Income'?'+':'-'}${fmt(r.amt)}</span></li>`).join('')
     ||'<li class="mu">No entries yet this month.</li>';
 }
