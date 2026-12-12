@@ -73,10 +73,11 @@ li span{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
     <label>Note (optional)<input id="nt" type="text" maxlength="120"></label>
     <p id="msg" role="status"></p>
     <button id="add" type="submit">Save entry</button>
+    <div class="two" id="ebtn" hidden style="margin-top:8px"><button type="button" class="ghost" id="cancel" style="width:100%">Cancel</button><button type="button" class="ghost" id="del" style="width:100%;color:var(--ex)">Delete entry</button></div>
   </form>
 
   <section class="card"><h2>Spending by category</h2><div id="cats"></div></section>
-  <section class="card"><h2>Entries this month</h2><ul id="list"></ul></section>
+  <section class="card"><h2>Entries this month</h2><small>Tap an entry to edit or delete it.</small><ul id="list"></ul></section>
 </div>
 </main>
 
@@ -92,7 +93,7 @@ const $=id=>document.getElementById(id);
 const fmt=n=>new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD'}).format(n);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
-let tc,token=null,email='',rows=[];
+let tc,token=null,email='',rows=[],editing=null,forceConsent=false;
 
 function msg(t,bad){const m=$('msg');m.textContent=t;m.style.color=bad?'var(--ex)':'var(--mu)'}
 function show(on){$('login').hidden=on;$('app').hidden=!on}
@@ -105,10 +106,11 @@ function gsiReady(){
     if(s&&s.e>Date.now()){token=s.t;email=s.m;start()}
   }catch(e){}
 }
-$('signin').onclick=()=>tc.requestAccessToken();
+$('signin').onclick=()=>{tc.requestAccessToken(forceConsent?{prompt:'consent'}:{});forceConsent=false};
 
 async function onToken(r){
   if(r.error){alert('Sign-in failed: '+r.error);return}
+  if(!google.accounts.oauth2.hasGrantedAllScopes(r,'https://www.googleapis.com/auth/spreadsheets')){forceConsent=true;alert('Google Sheets access was not granted. Tap Sign in again and tick every permission box on the Google screen.');return}
   token=r.access_token;
   try{
     const u=await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+token}})).json();
@@ -124,14 +126,19 @@ async function api(path,opt={}){
   const r=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+SHEET_ID+path,
     {...opt,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}});
   if(r.status===401){signOut();throw new Error('Your session expired. Sign in again.')}
-  if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error((e.error&&e.error.message)||('Error '+r.status))}
+  if(!r.ok){
+    const e=await r.json().catch(()=>({}));
+    const m=(e.error&&e.error.message)||('Error '+r.status);
+    if(/insufficient authentication scopes/i.test(m)){forceConsent=true;signOut();alert('Google Sheets access was not granted. Sign in again and tick every permission box on the Google screen.');throw new Error('Sheets permission missing.')}
+    throw new Error(m);
+  }
   return r.json();
 }
 
 async function load(){
   try{
     const d=await api('/values/'+encodeURIComponent(TAB+'!A2:F')+'?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING');
-    rows=(d.values||[]).map(r=>({date:String(r[0]||''),type:r[1]||'',cat:r[2]||'',amt:Number(r[3])||0,note:r[4]||'',by:r[5]||''}));
+    rows=(d.values||[]).map((r,i)=>({n:i+2,date:String(r[0]||''),type:r[1]||'',cat:r[2]||'',amt:Number(r[3])||0,note:r[4]||'',by:r[5]||''})).filter(r=>r.date||r.cat||r.amt);
     render();
   }catch(e){msg(e.message,1)}
 }
@@ -163,7 +170,7 @@ function render(){
     ?top.map(([c,v])=>`<div class="bar"><i style="width:${v/top[0][1]*100}%"></i><span>${esc(c)}</span><b>${fmt(v)}</b></div>`).join('')
     :'<p class="mu">No expenses logged this month. Add one above.</p>';
   $('list').innerHTML=rs.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(r=>
-    `<li><div><b>${esc(r.cat)}</b><small>${esc(r.date)}, ${esc(String(r.by).split('@')[0])}${r.note?', '+esc(r.note):''}</small></div>`+
+    `<li data-n="${r.n}" tabindex="0" style="cursor:pointer"><div><b>${esc(r.cat)}</b><small>${esc(r.date)}, ${esc(String(r.by).split('@')[0])}${r.note?', '+esc(r.note):''}</small></div>`+
     `<span class="${r.type==='Income'?'in':'ex'}">${r.type==='Income'?'+':'-'}${fmt(r.amt)}</span></li>`).join('')
     ||'<li class="mu">No entries yet this month.</li>';
 }
@@ -171,6 +178,7 @@ $('mo').onchange=render;
 
 $('f').onsubmit=async e=>{
   e.preventDefault();
+  if(editing)return saveEdit();
   const amt=Math.round(parseFloat($('amt').value)*100)/100;
   if(!(amt>0)){msg('Enter an amount above 0.',1);return}
   const row=[$('dt').value,$('ty').value,$('ct').value,amt,$('nt').value.trim(),email];
@@ -178,12 +186,64 @@ $('f').onsubmit=async e=>{
   try{
     await api('/values/'+encodeURIComponent(TAB+'!A:F')+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
       {method:'POST',body:JSON.stringify({values:[row]})});
-    rows.push({date:row[0],type:row[1],cat:row[2],amt,note:row[4],by:email});
     $('amt').value='';$('nt').value='';
-    render();msg('Saved.');
+    await load();msg('Saved.');
   }catch(x){msg(x.message,1)}
   $('add').disabled=false;
 };
+
+function setMode(r){
+  editing=r;
+  $('add').textContent=r?'Update entry':'Save entry';
+  $('ebtn').hidden=!r;
+  msg('');
+}
+function startEdit(r){
+  setMode(r);
+  $('dt').value=r.date;
+  $('ty').value=r.type==='Income'?'Income':'Expense';
+  fillCats();
+  if(![...$('ct').options].some(o=>o.value===r.cat)){const o=document.createElement('option');o.textContent=r.cat;$('ct').appendChild(o)}
+  $('ct').value=r.cat;$('amt').value=r.amt;$('nt').value=r.note;
+  $('f').scrollIntoView({behavior:'smooth'});
+}
+function endEdit(){setMode(null);$('amt').value='';$('nt').value='';$('dt').value=today()}
+async function verify(r){
+  const d=await api('/values/'+encodeURIComponent(TAB+'!A'+r.n+':F'+r.n)+'?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING');
+  const v=(d.values||[[]])[0]||[];
+  if(String(v[0]||'')!==r.date||(v[2]||'')!==r.cat||Number(v[3])!==r.amt){
+    await load();endEdit();
+    throw new Error('That entry changed in the sheet. The list is refreshed. Tap it again.');
+  }
+}
+async function saveEdit(){
+  const r=editing;
+  const amt=Math.round(parseFloat($('amt').value)*100)/100;
+  if(!(amt>0)){msg('Enter an amount above 0.',1);return}
+  const row=[$('dt').value,$('ty').value,$('ct').value,amt,$('nt').value.trim(),r.by||email];
+  $('add').disabled=true;msg('Updating...');
+  try{
+    await verify(r);
+    await api('/values/'+encodeURIComponent(TAB+'!A'+r.n+':F'+r.n)+'?valueInputOption=RAW',{method:'PUT',body:JSON.stringify({values:[row]})});
+    endEdit();await load();msg('Updated.');
+  }catch(x){msg(x.message,1)}
+  $('add').disabled=false;
+}
+$('cancel').onclick=endEdit;
+$('del').onclick=async()=>{
+  const r=editing;
+  if(!r||!confirm('Delete this entry from the sheet?'))return;
+  $('del').disabled=true;msg('Deleting...');
+  try{
+    await verify(r);
+    const s=await api('?fields=sheets.properties(sheetId,title)');
+    const t=s.sheets.find(x=>x.properties.title===TAB);
+    await api(':batchUpdate',{method:'POST',body:JSON.stringify({requests:[{deleteDimension:{range:{sheetId:t.properties.sheetId,dimension:'ROWS',startIndex:r.n-1,endIndex:r.n}}}]})});
+    endEdit();await load();msg('Deleted.');
+  }catch(x){msg(x.message,1)}
+  $('del').disabled=false;
+};
+$('list').onclick=e=>{const li=e.target.closest('li[data-n]');if(!li)return;const r=rows.find(x=>x.n==li.dataset.n);if(r)startEdit(r)};
 
 // Pick up entries your spouse added whenever you come back to the app
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token)load()});
