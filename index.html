@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Budget</title>
+<style>
+:root{--bg:#eaf1f0;--card:#fff;--tx:#12292e;--mu:#5d7479;--bd:#d3dfde;--ac:#0f766e;--acx:#fff;--in:#1f8a5b;--ex:#b4443a;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1a1c;--card:#142427;--tx:#e4efee;--mu:#8fa8ac;--bd:#25393c;--ac:#2dd4bf;--acx:#06201e;--in:#4ade80;--ex:#f08a80}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{background:var(--bg)}
+body{margin:0;font:16px/1.4 system-ui,-apple-system,sans-serif;color:var(--tx);background:var(--bg);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:560px;margin:0 auto;padding:16px}
+h1{font-size:26px;margin:4px 0 14px;letter-spacing:-.02em}
+h2{font-size:17px;margin:0}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:12px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.mu,small{color:var(--mu)}
+small{display:block;font-size:13px}
+input,select,button{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:10px;width:100%}
+label{display:block;font-size:13px;color:var(--mu);margin-bottom:10px}
+label input,label select{margin-top:4px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{cursor:pointer;background:var(--ac);color:var(--acx);border:0;font-weight:600}
+button:disabled{opacity:.5}
+button.ghost{background:none;color:var(--mu);border:1px solid var(--bd);width:auto;padding:6px 10px;font-weight:400}
+#mo{width:auto}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.sum b{display:block;font-size:17px;font-variant-numeric:tabular-nums}
+.in{color:var(--in)}.ex{color:var(--ex)}
+.bar{position:relative;display:flex;justify-content:space-between;padding:6px 8px;margin:4px 0;border-radius:6px;overflow:hidden}
+.bar i{position:absolute;inset:0 auto 0 0;background:var(--ac);opacity:.2}
+.bar span,.bar b{position:relative;font-variant-numeric:tabular-nums}
+ul{list-style:none;margin:8px 0 0;padding:0}
+li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid var(--bd)}
+li span{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+#msg{min-height:1.2em;font-size:14px;margin:0 0 8px}
+</style>
+</head>
+<body>
+<main>
+<h1>Budget</h1>
+
+<section id="login" class="card">
+  <p>Sign in with your Google account to open the shared budget sheet.</p>
+  <button id="signin" disabled>Sign in with Google</button>
+</section>
+
+<div id="app" hidden>
+  <div class="row" style="margin-bottom:10px"><small id="who"></small><button class="ghost" id="signout">Sign out</button></div>
+
+  <section class="card">
+    <div class="row"><h2>Summary</h2><select id="mo" aria-label="Month"></select></div>
+    <div class="sum">
+      <div><small>Income</small><b class="in" id="sIn"></b></div>
+      <div><small>Expenses</small><b class="ex" id="sEx"></b></div>
+      <div><small>Net</small><b id="sNet"></b></div>
+    </div>
+  </section>
+
+  <form id="f" class="card">
+    <h2 style="margin-bottom:10px">Add entry</h2>
+    <div class="two">
+      <label>Date<input type="date" id="dt" required></label>
+      <label>Type<select id="ty"><option>Expense</option><option>Income</option></select></label>
+    </div>
+    <div class="two">
+      <label>Category<select id="ct"></select></label>
+      <label>Amount<input id="amt" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" required></label>
+    </div>
+    <label>Note (optional)<input id="nt" type="text" maxlength="120"></label>
+    <p id="msg" role="status"></p>
+    <button id="add" type="submit">Save entry</button>
+  </form>
+
+  <section class="card"><h2>Spending by category</h2><div id="cats"></div></section>
+  <section class="card"><h2>Entries this month</h2><ul id="list"></ul></section>
+</div>
+</main>
+
+<script src="https://accounts.google.com/gsi/client" async defer onload="gsiReady()"></script>
+<script>
+const CLIENT_ID='655932697056-n724r33sp1ubvh8b9u71m4jn4umvprkb.apps.googleusercontent.com';
+const SHEET_ID='1Ag3zITmiEbCBAnVjZJD4oF7DQqy9DOJKfMpBPMVMQUs';
+const TAB='Transactions';
+const SCOPE='https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.email';
+const CATS={Expense:['Groceries','Dining','Housing','Utilities','Transport','Health','Shopping','Entertainment','Other'],Income:['Salary','Other income']};
+
+const $=id=>document.getElementById(id);
+const fmt=n=>new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD'}).format(n);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+let tc,token=null,email='',rows=[];
+
+function msg(t,bad){const m=$('msg');m.textContent=t;m.style.color=bad?'var(--ex)':'var(--mu)'}
+function show(on){$('login').hidden=on;$('app').hidden=!on}
+
+function gsiReady(){
+  tc=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,callback:onToken});
+  $('signin').disabled=false;
+  try{
+    const s=JSON.parse(sessionStorage.getItem('bt')||'null');
+    if(s&&s.e>Date.now()){token=s.t;email=s.m;start()}
+  }catch(e){}
+}
+$('signin').onclick=()=>tc.requestAccessToken();
+
+async function onToken(r){
+  if(r.error){alert('Sign-in failed: '+r.error);return}
+  token=r.access_token;
+  try{
+    const u=await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+token}})).json();
+    email=u.email||'';
+  }catch(e){}
+  sessionStorage.setItem('bt',JSON.stringify({t:token,m:email,e:Date.now()+(r.expires_in-60)*1000}));
+  start();
+}
+function signOut(){token=null;rows=[];sessionStorage.removeItem('bt');show(false)}
+$('signout').onclick=signOut;
+
+async function api(path,opt={}){
+  const r=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+SHEET_ID+path,
+    {...opt,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}});
+  if(r.status===401){signOut();throw new Error('Your session expired. Sign in again.')}
+  if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error((e.error&&e.error.message)||('Error '+r.status))}
+  return r.json();
+}
+
+async function load(){
+  try{
+    const d=await api('/values/'+encodeURIComponent(TAB+'!A2:F')+'?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING');
+    rows=(d.values||[]).map(r=>({date:String(r[0]||''),type:r[1]||'',cat:r[2]||'',amt:Number(r[3])||0,note:r[4]||'',by:r[5]||''}));
+    render();
+  }catch(e){msg(e.message,1)}
+}
+
+function start(){
+  show(true);
+  $('who').textContent='Signed in as '+email;
+  $('dt').value=today();
+  fillCats();
+  load();
+}
+
+function fillCats(){$('ct').innerHTML=CATS[$('ty').value].map(c=>`<option>${c}</option>`).join('')}
+$('ty').onchange=fillCats;
+
+function render(){
+  const cur=today().slice(0,7);
+  const ms=[...new Set([cur,...rows.map(r=>r.date.slice(0,7)).filter(Boolean)])].sort().reverse();
+  const keep=$('mo').value||cur;
+  $('mo').innerHTML=ms.map(m=>`<option${m===keep?' selected':''}>${m}</option>`).join('');
+  const rs=rows.filter(r=>r.date.startsWith($('mo').value));
+  const tot=t=>rs.filter(r=>r.type===t).reduce((a,r)=>a+r.amt,0);
+  const inc=tot('Income'),ex=tot('Expense');
+  $('sIn').textContent=fmt(inc);$('sEx').textContent=fmt(ex);$('sNet').textContent=fmt(inc-ex);
+  const by={};
+  rs.filter(r=>r.type==='Expense').forEach(r=>by[r.cat]=(by[r.cat]||0)+r.amt);
+  const top=Object.entries(by).sort((a,b)=>b[1]-a[1]);
+  $('cats').innerHTML=top.length
+    ?top.map(([c,v])=>`<div class="bar"><i style="width:${v/top[0][1]*100}%"></i><span>${esc(c)}</span><b>${fmt(v)}</b></div>`).join('')
+    :'<p class="mu">No expenses logged this month. Add one above.</p>';
+  $('list').innerHTML=rs.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(r=>
+    `<li><div><b>${esc(r.cat)}</b><small>${esc(r.date)}, ${esc(String(r.by).split('@')[0])}${r.note?', '+esc(r.note):''}</small></div>`+
+    `<span class="${r.type==='Income'?'in':'ex'}">${r.type==='Income'?'+':'-'}${fmt(r.amt)}</span></li>`).join('')
+    ||'<li class="mu">No entries yet this month.</li>';
+}
+$('mo').onchange=render;
+
+$('f').onsubmit=async e=>{
+  e.preventDefault();
+  const amt=Math.round(parseFloat($('amt').value)*100)/100;
+  if(!(amt>0)){msg('Enter an amount above 0.',1);return}
+  const row=[$('dt').value,$('ty').value,$('ct').value,amt,$('nt').value.trim(),email];
+  $('add').disabled=true;msg('Saving...');
+  try{
+    await api('/values/'+encodeURIComponent(TAB+'!A:F')+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
+      {method:'POST',body:JSON.stringify({values:[row]})});
+    rows.push({date:row[0],type:row[1],cat:row[2],amt,note:row[4],by:email});
+    $('amt').value='';$('nt').value='';
+    render();msg('Saved.');
+  }catch(x){msg(x.message,1)}
+  $('add').disabled=false;
+};
+
+// Pick up entries your spouse added whenever you come back to the app
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token)load()});
+</script>
+</body>
+</html>
